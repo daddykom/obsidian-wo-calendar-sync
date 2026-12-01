@@ -37,12 +37,10 @@ describe('vault changes, local processing and automatic quiet time', () => {
   it('adds IDs before syncing, and self-writes settle without an endless feedback loop', async () => {
     const test = setup();
     test.change(path, original);
-    await jest.advanceTimersByTimeAsync(499);
+    await jest.advanceTimersByTimeAsync(9999);
     expect(test.vault.process).not.toHaveBeenCalled();
     await jest.advanceTimersByTimeAsync(1);
     expect(test.notes.get(path)).toMatch(/\^woev-/);
-    await jest.advanceTimersByTimeAsync(4999);
-    expect(test.run).not.toHaveBeenCalled();
     await jest.advanceTimersByTimeAsync(1);
     expect(test.run).toHaveBeenCalledTimes(1);
     await jest.advanceTimersByTimeAsync(60000);
@@ -57,7 +55,7 @@ describe('vault changes, local processing and automatic quiet time', () => {
     test.change(path, original);
     await jest.advanceTimersByTimeAsync(100);
     test.change(nextPath, next);
-    await jest.advanceTimersByTimeAsync(6500);
+    await jest.advanceTimersByTimeAsync(15500);
     expect(test.notes.get(path)).toMatch(/\^woev-/);
     expect(test.notes.get(nextPath)).toMatch(/\^woev-/);
     expect(test.run).toHaveBeenCalledTimes(1);
@@ -67,7 +65,7 @@ describe('vault changes, local processing and automatic quiet time', () => {
   it('updates an existing appointment even when no new ID needs to be inserted', async () => {
     const test = setup({ [path]: original + '  ^woev-existing\n' });
     test.change(path, '# Montag (23)\n- Termin: Neuer Titel\n  ^woev-existing\n');
-    await jest.advanceTimersByTimeAsync(5000);
+    await jest.advanceTimersByTimeAsync(10500);
     expect(test.run).toHaveBeenCalledTimes(1);
     expect(test.vault.process).not.toHaveBeenCalled();
     test.dispose();
@@ -81,7 +79,7 @@ describe('vault changes, local processing and automatic quiet time', () => {
       return process(file, transform);
     });
     test.change(path, original);
-    await jest.advanceTimersByTimeAsync(6500);
+    await jest.advanceTimersByTimeAsync(15500);
     expect(test.notes.get(path)).toContain('Eigene neue Notiz');
     expect(test.notes.get(path)).toMatch(/\^woev-/);
     expect(test.run).toHaveBeenCalledTimes(1);
@@ -92,9 +90,9 @@ describe('vault changes, local processing and automatic quiet time', () => {
     const test = setup({ [path]: original + '  ^woev-existing\n' });
     test.change(path, test.notes.get(path)!);
     test.active.next(null);
-    await jest.advanceTimersByTimeAsync(4999);
+    await jest.advanceTimersByTimeAsync(9999);
     expect(test.run).not.toHaveBeenCalled();
-    await jest.advanceTimersByTimeAsync(1);
+    await jest.advanceTimersByTimeAsync(2);
     expect(test.run).toHaveBeenCalledTimes(1);
     test.dispose();
   });
@@ -102,14 +100,14 @@ describe('vault changes, local processing and automatic quiet time', () => {
   it('handles creation, deletion, and moving a week note out of the folder', async () => {
     const test = setup({});
     test.add(path, original);
-    await jest.advanceTimersByTimeAsync(6500);
+    await jest.advanceTimersByTimeAsync(15500);
     expect(test.run).toHaveBeenCalledTimes(1);
     test.rename(path, 'Archive/note.md');
-    await jest.advanceTimersByTimeAsync(5000);
+    await jest.advanceTimersByTimeAsync(5002);
     expect(test.run).toHaveBeenCalledTimes(2);
     test.add(nextPath, next);
     test.remove(nextPath);
-    await jest.advanceTimersByTimeAsync(5000);
+    await jest.advanceTimersByTimeAsync(10002);
     expect(test.run).toHaveBeenCalledTimes(3);
     test.dispose();
   });
@@ -131,7 +129,7 @@ describe('vault changes, local processing and automatic quiet time', () => {
     const test = setup();
     await jest.advanceTimersByTimeAsync(0);
     test.emit('rename', { path: 'week-calendar/2026/weeks' } as TAbstractFile, 'Inbox/weeks');
-    await jest.advanceTimersByTimeAsync(6500);
+    await jest.advanceTimersByTimeAsync(15500);
     expect(test.notes.get(path)).toMatch(/\^woev-/);
     expect(test.run).toHaveBeenCalledTimes(1);
     test.dispose();
@@ -155,7 +153,7 @@ describe('vault changes, local processing and automatic quiet time', () => {
     expect(test.run).not.toHaveBeenCalled();
     expect(test.status).toHaveBeenLastCalledWith('error');
     test.change(path, original);
-    await jest.advanceTimersByTimeAsync(6500);
+    await jest.advanceTimersByTimeAsync(15500);
     expect(test.run).toHaveBeenCalledTimes(1);
     test.dispose();
   });
@@ -166,7 +164,7 @@ describe('vault changes, local processing and automatic quiet time', () => {
     const test = setup({ [path]: series.replace('Neu', 'Alt'), [nextPath]: future });
     await jest.advanceTimersByTimeAsync(0);
     test.change(path, series);
-    await jest.advanceTimersByTimeAsync(6500);
+    await jest.advanceTimersByTimeAsync(10500);
     const parsed = parseWo(test.notes.get(nextPath)!);
     expect(parsed.monday[1]).toMatchObject({ eventId: 'b', content: expect.arrayContaining(['- Termin: Neu', '  ^woev-b']) });
     expect(parsed.tuesday[1]).toMatchObject({ eventId: 'exception', isException: true });
@@ -186,7 +184,7 @@ describe('vault changes, local processing and automatic quiet time', () => {
     const test = setup({ [path]: monday + tuesday, [nextPath]: occurrence('Montag (30)', 'Alt', 'c') });
     await jest.advanceTimersByTimeAsync(0);
     test.change(path, monday.replace('Alt', 'Neu') + tuesday);
-    await jest.advanceTimersByTimeAsync(6500);
+    await jest.advanceTimersByTimeAsync(10500);
     expect(test.notes.get(path)).not.toContain('Termin: Alt');
     expect(test.notes.get(nextPath)).toContain('Termin: Neu');
     expect(test.notes.get(path)).toContain('^woev-b');
@@ -205,7 +203,7 @@ describe('vault changes, local processing and automatic quiet time', () => {
     await jest.advanceTimersByTimeAsync(0);
     test.change(path, monday.replace('Alt', 'Montag neu') + (sameNote ? tuesday.replace('Alt', 'Später neu') : ''));
     if (!sameNote) test.change(nextPath, future.replace('Alt', 'Später neu'));
-    await jest.advanceTimersByTimeAsync(7000);
+    await jest.advanceTimersByTimeAsync(10500);
     expect(test.notes.get(path)).toContain('Termin: Montag neu');
     expect(test.notes.get(sameNote ? path : nextPath)).toContain('Termin: Später neu');
     expect(test.notes.get(laterPath)).toContain('Termin: Später neu');

@@ -24,11 +24,15 @@ export function watchWeekFiles(
 ): Subscription {
   const subscription = new Subscription();
   const modifications = new Subject<unknown>();
+  const internalWrites = new Set<string>();
   subscription.add(modifyWeekFileEvent(app, modifications, activeChanges, settings, ignoredFiles, {
     pending: () => coordinator.processingPending(),
     settled: (success) => coordinator.processingSettled(success),
+    writing: (path) => internalWrites.add(path),
+    written: (path) => internalWrites.delete(path),
   }));
   const changed = (file: TAbstractFile, oldPath?: string, deleted = false) => {
+    if (internalWrites.has(file.path) || (oldPath !== undefined && internalWrites.has(oldPath))) return;
     if (ignoredFiles.has(file.path) || (oldPath !== undefined && ignoredFiles.has(oldPath))) return;
     if (![file.path, oldPath].some((path) => path !== undefined && affectsWeekFiles(path, settings.paths.weekFolder))) return;
     coordinator.changed();
@@ -45,6 +49,10 @@ export function watchWeekFiles(
     app.vault.on('delete', (file) => changed(file, undefined, true)),
     app.vault.on('rename', (file, oldPath) => changed(file, oldPath)),
   ];
-  subscription.add(() => { for (const ref of refs) app.vault.offref(ref); modifications.complete(); });
+  subscription.add(() => {
+    for (const ref of refs) app.vault.offref(ref);
+    modifications.complete();
+    internalWrites.clear();
+  });
   return subscription;
 }

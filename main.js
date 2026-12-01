@@ -17947,7 +17947,7 @@ function detectRecurringEvents(fileContent, filePath, settings) {
   ).filter((item) => item !== null);
   return recurring;
 }
-async function propagateRecurrenceChanges(app, settings, recurringEvents, isActive, baselines, ownChanges, sourcePath) {
+async function propagateRecurrenceChanges(app, settings, recurringEvents, isActive, baselines, ownChanges, writingPaths, sourcePath, hooks) {
   const protectedAnchors = new Set(recurringEvents.map((info) => `${sourcePath}
 ${recurrenceKey(info)}`));
   for (const { event, recurrence, eventDate } of [...recurringEvents].sort((a, b) => a.eventDate.getTime() - b.eventDate.getTime())) {
@@ -17990,7 +17990,15 @@ ${key}`;
         const content = await app.vault.read(file);
         if (transform(content) !== content && isActive()) {
           changedKeys.clear();
-          const written = await app.vault.process(file, transform);
+          writingPaths.add(path);
+          hooks?.writing?.(path);
+          let written;
+          try {
+            written = await app.vault.process(file, transform);
+          } finally {
+            writingPaths.delete(path);
+            hooks?.written?.(path);
+          }
           for (const info of detectRecurringEvents(written, file.path, settings)) {
             if (changedKeys.has(recurrenceKey(info))) ownChanges.set(`${path}
 ${recurrenceKey(info)}`, recurrenceContent(info.event));
@@ -18007,6 +18015,7 @@ var modifyWeekFileEvent = (app, modifyEvents, actualFileChanged$, settings, igno
   const pending = /* @__PURE__ */ new Set();
   const baselines = /* @__PURE__ */ new Map();
   const ownChanges = /* @__PURE__ */ new Map();
+  const writingPaths = /* @__PURE__ */ new Set();
   let priming = true;
   let timer;
   let running = false;
@@ -18016,7 +18025,7 @@ var modifyWeekFileEvent = (app, modifyEvents, actualFileChanged$, settings, igno
     timer = setTimeout(() => {
       timer = void 0;
       void drain();
-    }, settings.caldav.autoSync === true ? 500 : 1e4);
+    }, 1e4);
   };
   const drain = async () => {
     if (running || priming || subscription.closed) return;
@@ -18034,7 +18043,14 @@ var modifyWeekFileEvent = (app, modifyEvents, actualFileChanged$, settings, igno
           let content = await app.vault.read(file);
           if (!isActive()) continue;
           if (processFile(content, file, settings)) {
-            content = await app.vault.process(file, (current) => isActive() ? processFile(current, file, settings) || current : current);
+            writingPaths.add(path);
+            hooks?.writing?.(path);
+            try {
+              content = await app.vault.process(file, (current) => isActive() ? processFile(current, file, settings) || current : current);
+            } finally {
+              writingPaths.delete(path);
+              hooks?.written?.(path);
+            }
             if (settings.caldav.autoSync !== true && isActive()) new import_obsidian13.Notice(`File ${file.name} angepasst.`);
           }
           if (!isActive()) continue;
@@ -18044,7 +18060,19 @@ var modifyWeekFileEvent = (app, modifyEvents, actualFileChanged$, settings, igno
 ${recurrenceKey(info)}`) !== recurrenceContent(info.event));
           baselines.set(path, new Map(recurring.map((info) => [recurrenceKey(info), recurrenceContent(info.event)])));
           for (const identity2 of ownChanges.keys()) if (identity2.startsWith(path + "\n")) ownChanges.delete(identity2);
-          if (changed.length && isActive()) await propagateRecurrenceChanges(app, settings, changed, isActive, baselines, ownChanges, path);
+          if (changed.length && isActive()) {
+            await propagateRecurrenceChanges(
+              app,
+              settings,
+              changed,
+              isActive,
+              baselines,
+              ownChanges,
+              writingPaths,
+              path,
+              hooks
+            );
+          }
         } catch {
           if (subscription.closed || !app.vault.getAbstractFileByPath(path)) continue;
           success = false;
@@ -18065,7 +18093,7 @@ ${recurrenceKey(info)}`) !== recurrenceContent(info.event));
     }
   };
   subscription.add(modifyEvents.subscribe((file) => {
-    if (!(file instanceof import_obsidian13.TFile) || ignoredFiles.has(file.path) || file.extension !== "md" || !getWeekFileInfo(file.path, settings.paths.weekFolder)) return;
+    if (!(file instanceof import_obsidian13.TFile) || ignoredFiles.has(file.path) || file.extension !== "md" || !getWeekFileInfo(file.path, settings.paths.weekFolder) || writingPaths.has(file.path)) return;
     pending.add(file.path);
     hooks?.pending();
     schedule();
@@ -18081,6 +18109,7 @@ ${recurrenceKey(info)}`) !== recurrenceContent(info.event));
     pending.clear();
     baselines.clear();
     ownChanges.clear();
+    writingPaths.clear();
   });
   void (async () => {
     const snapshot = JSON.stringify(settings);
@@ -18118,11 +18147,15 @@ function affectsWeekFiles(path, root) {
 function watchWeekFiles(app, settings, activeChanges, ignoredFiles, coordinator) {
   const subscription = new Subscription();
   const modifications = new Subject();
+  const internalWrites = /* @__PURE__ */ new Set();
   subscription.add(modifyWeekFileEvent(app, modifications, activeChanges, settings, ignoredFiles, {
     pending: () => coordinator.processingPending(),
-    settled: (success) => coordinator.processingSettled(success)
+    settled: (success) => coordinator.processingSettled(success),
+    writing: (path) => internalWrites.add(path),
+    written: (path) => internalWrites.delete(path)
   }));
   const changed = (file, oldPath, deleted = false) => {
+    if (internalWrites.has(file.path) || oldPath !== void 0 && internalWrites.has(oldPath)) return;
     if (ignoredFiles.has(file.path) || oldPath !== void 0 && ignoredFiles.has(oldPath)) return;
     if (![file.path, oldPath].some((path) => path !== void 0 && affectsWeekFiles(path, settings.paths.weekFolder))) return;
     coordinator.changed();
@@ -18142,6 +18175,7 @@ function watchWeekFiles(app, settings, activeChanges, ignoredFiles, coordinator)
   subscription.add(() => {
     for (const ref of refs) app.vault.offref(ref);
     modifications.complete();
+    internalWrites.clear();
   });
   return subscription;
 }
