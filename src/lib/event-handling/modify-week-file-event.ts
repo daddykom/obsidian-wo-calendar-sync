@@ -76,7 +76,9 @@ async function propagateRecurrenceChanges(
   isActive: () => boolean,
   baselines: Map<string, Map<string, string>>,
   ownChanges: Map<string, string>,
+  writingPaths: Set<string>,
   sourcePath: string,
+  hooks?: WeekProcessingHooks,
 ): Promise<void> {
   const protectedAnchors = new Set(recurringEvents.map((info) => `${sourcePath}\n${recurrenceKey(info)}`));
   for (const { event, recurrence, eventDate } of [...recurringEvents].sort((a, b) => a.eventDate.getTime() - b.eventDate.getTime())) {
@@ -123,7 +125,15 @@ async function propagateRecurrenceChanges(
         const content = await app.vault.read(file);
         if (transform(content) !== content && isActive()) {
           changedKeys.clear();
-          const written = await app.vault.process(file, transform);
+          writingPaths.add(path);
+          hooks?.writing?.(path);
+          let written: string;
+          try {
+            written = await app.vault.process(file, transform);
+          } finally {
+            writingPaths.delete(path);
+            hooks?.written?.(path);
+          }
           for (const info of detectRecurringEvents(written, file.path, settings)) {
             if (changedKeys.has(recurrenceKey(info))) ownChanges.set(`${path}\n${recurrenceKey(info)}`, recurrenceContent(info.event));
           }
@@ -145,6 +155,8 @@ async function propagateRecurrenceChanges(
 export interface WeekProcessingHooks {
   pending(): void;
   settled(success: boolean): void;
+  writing?(path: string): void;
+  written?(path: string): void;
 }
 
 export const modifyWeekFileEvent = (
@@ -159,6 +171,7 @@ export const modifyWeekFileEvent = (
   const pending = new Set<string>();
   const baselines = new Map<string, Map<string, string>>();
   const ownChanges = new Map<string, string>();
+  const writingPaths = new Set<string>();
   let priming = true;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let running = false;
@@ -166,7 +179,7 @@ export const modifyWeekFileEvent = (
 
   const schedule = () => {
     clearTimeout(timer);
-    timer = setTimeout(() => { timer = undefined; void drain(); }, settings.caldav.autoSync === true ? 500 : 10000);
+    timer = setTimeout(() => { timer = undefined; void drain(); }, 10000);
   };
   const drain = async () => {
     if (running || priming || subscription.closed) return;
@@ -184,8 +197,15 @@ export const modifyWeekFileEvent = (
           let content = await app.vault.read(file);
           if (!isActive()) continue;
           if (processFile(content, file, settings)) {
-            content = await app.vault.process(file, (current) => isActive()
-              ? processFile(current, file, settings) || current : current);
+            writingPaths.add(path);
+            hooks?.writing?.(path);
+            try {
+              content = await app.vault.process(file, (current) => isActive()
+                ? processFile(current, file, settings) || current : current);
+            } finally {
+              writingPaths.delete(path);
+              hooks?.written?.(path);
+            }
             if (settings.caldav.autoSync !== true && isActive()) new Notice(`File ${file.name} angepasst.`);
           }
           if (!isActive()) continue;
@@ -195,7 +215,10 @@ export const modifyWeekFileEvent = (
             ownChanges.get(`${path}\n${recurrenceKey(info)}`) !== recurrenceContent(info.event));
           baselines.set(path, new Map(recurring.map((info) => [recurrenceKey(info), recurrenceContent(info.event)])));
           for (const identity of ownChanges.keys()) if (identity.startsWith(path + '\n')) ownChanges.delete(identity);
-          if (changed.length && isActive()) await propagateRecurrenceChanges(app, settings, changed, isActive, baselines, ownChanges, path);
+          if (changed.length && isActive()) {
+            await propagateRecurrenceChanges(app, settings, changed, isActive, baselines, ownChanges,
+              writingPaths, path, hooks);
+          }
         } catch {
           if (subscription.closed || !app.vault.getAbstractFileByPath(path)) continue;
           success = false;
@@ -217,7 +240,7 @@ export const modifyWeekFileEvent = (
   };
   subscription.add(modifyEvents.subscribe((file) => {
     if (!(file instanceof TFile) || ignoredFiles.has(file.path) || file.extension !== 'md' ||
-        !getWeekFileInfo(file.path, settings.paths.weekFolder)) return;
+        !getWeekFileInfo(file.path, settings.paths.weekFolder) || writingPaths.has(file.path)) return;
     pending.add(file.path);
     hooks?.pending();
     schedule();
@@ -228,7 +251,13 @@ export const modifyWeekFileEvent = (
     timer = undefined;
     void drain();
   }));
-  subscription.add(() => { clearTimeout(timer); pending.clear(); baselines.clear(); ownChanges.clear(); });
+  subscription.add(() => {
+    clearTimeout(timer);
+    pending.clear();
+    baselines.clear();
+    ownChanges.clear();
+    writingPaths.clear();
+  });
   // Remember recurring payloads, not stale note contents, before the first edit.
   // A note already queued by an external edit must not become its own baseline.
   void (async () => {
