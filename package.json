@@ -1,6 +1,6 @@
 {
   "name": "week-calendart",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Sync WO weekly appointments to CalDAV via an outbox workflow.",
   "main": "main.js",
   "scripts": {
